@@ -17,7 +17,7 @@ async function loadMenus() {
   loading.value = true
   error.value = ''
   try {
-    menus.value = await fetchMenus(session.value.accessToken, controller.signal)
+    menus.value = await fetchMenus(controller.signal)
   } catch (failure) {
     if (!controller.signal.aborted) error.value = failure instanceof Error ? failure.message : 'Unable to load the menu.'
   } finally {

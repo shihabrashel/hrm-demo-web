@@ -1,53 +1,24 @@
-import { shallowRef } from "vue";
-import { apiUrl } from "../api/config";
+import { http, HttpError } from '@/api/http'
+import { session, type LoginResponse } from './session'
 
-interface LoginResponse {
-  userId: number;
-  username: string;
-  roles: string[];
-  accessToken: string;
-  refreshToken: string;
-}
-
-export const session = shallowRef<LoginResponse | null>(null);
+export { session } from './session'
 
 export function homeForRoles(roles: string[]): string | null {
-  if (roles.includes("HR_ADMIN")) return "/hr-admin";
-  if (roles.includes("EMPLOYEE")) return "/employee";
-  return null;
+  if (roles.includes('HR_ADMIN')) return '/hr-admin'
+  if (roles.includes('EMPLOYEE')) return '/employee'
+  return null
 }
 
 export async function login(username: string, password: string): Promise<string> {
-  const response = await fetch(apiUrl('/auth/login'), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ userName: username, password }),
-  });
-
-  if (response.status === 401) {
-    throw new Error("Invalid username or password.");
+  let result: LoginResponse
+  try {
+    result = await http.post<LoginResponse>('/auth/login', { userName: username, password }, { authenticated: false })
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) throw new Error('Invalid username or password.')
+    throw error
   }
-
-  if (response.status === 429) {
-    const retryAfter = response.headers.get("Retry-After");
-    throw new Error(
-      retryAfter
-        ? `Too many attempts. Try again in ${retryAfter} seconds.`
-        : "Too many attempts. Try again shortly.",
-    );
-  }
-
-  if (!response.ok) {
-    throw new Error("Unable to sign in. Try again.");
-  }
-
-  const result: LoginResponse = await response.json();
-  const home = homeForRoles(result.roles);
-
-  if (!home) {
-    throw new Error("Your account does not have access to this application.");
-  }
-
-  session.value = result;
-  return home;
+  const home = homeForRoles(result.roles)
+  if (!home) throw new Error('Your account does not have access to this application.')
+  session.value = result
+  return home
 }

@@ -50,3 +50,16 @@ npm run lint
 ### API configuration
 
 The web project's `.env` sets `VITE_API_VERSION=1`, which sends login requests to `/api/v1/auth/login`. Copy `.env.example` when setting up another environment. A leading `v` is also accepted. Restart `npm run dev` after changing environment values; production builds read these values at build time. The development server proxies `/api` requests to `http://localhost:8080`.
+
+### Shared HTTP client
+
+Use `http` from `@/api/http` for API requests. It provides `get`, `post`, `put`, `patch`, `delete`, and `request`, with typed responses and JSON request bodies:
+
+```ts
+const menus = await http.get<MenuItem[]>('/menus', { signal })
+const employee = await http.post<Employee>('/employees', employeeDetails)
+```
+
+The shared request interceptor applies the configured API version and current bearer token. The response interceptor handles HTTP errors and, on a protected request's 401, posts `{ refreshToken }` to `/auth/refresh`, updates the in-memory session, and retries the original request once. Concurrent and late 401 responses from the same expired session share one refresh. Failed refresh or another 401 on retry clears the session and returns the user to login. Public calls use `{ authenticated: false }` to skip bearer authorization and refresh; login uses this option. Cancellation of one request does not cancel a shared refresh. Tokens remain in memory.
+
+Run the mocked HTTP regression checks with `npm run test:http`.
