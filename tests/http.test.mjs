@@ -6,12 +6,41 @@ const server = await createServer({ server: { middlewareMode: true }, appType: '
 const { http, HttpError } = await server.ssrLoadModule('/src/api/http.ts')
 const { session } = await server.ssrLoadModule('/src/auth/session.ts')
 const { login } = await server.ssrLoadModule('/src/auth/auth.ts')
+const { employeesApi } = await server.ssrLoadModule('/src/api/employees.ts')
 const originalFetch = globalThis.fetch
 const user = (accessToken = 'old') => ({ userId: 1, username: 'admin', roles: ['HR_ADMIN'], accessToken, refreshToken: 'refresh-token' })
 const unauthorized = () => new Response(null, { status: 401 })
 after(async () => { globalThis.fetch = originalFetch; session.value = null; await server.close() })
 
 test('shared HTTP client', async (t) => {
+  await t.test('employee CRUD matches backend methods, payloads and response fields', async () => {
+    session.value = user()
+    const calls = []
+    const employee = { id: 7, employeeCode: 'EMP-007', fullName: 'Example Employee', active: true }
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, init })
+      assert.equal(init.headers.get('Authorization'), 'Bearer old')
+      if (init.method === 'DELETE') return new Response(null, { status: 204 })
+      if (init.method === 'GET' && url.endsWith('/employees')) return Response.json([employee])
+      if (init.method === 'PUT') return Response.json({ ...employee, active: false })
+      return Response.json(employee, { status: init.method === 'POST' ? 201 : 200 })
+    }
+    assert.deepEqual(await employeesApi.list(), [employee])
+    assert.deepEqual(await employeesApi.get(7), employee)
+    assert.deepEqual(await employeesApi.create({ employeeCode: employee.employeeCode, fullName: employee.fullName }), employee)
+    assert.equal((await employeesApi.update(7, { employeeCode: employee.employeeCode, fullName: employee.fullName, isActive: false })).active, false)
+    assert.equal(await employeesApi.delete(7), undefined)
+    assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
+      ['/api/v1/employees', 'GET'], ['/api/v1/employees/7', 'GET'],
+      ['/api/v1/employees', 'POST'], ['/api/v1/employees/7', 'PUT'], ['/api/v1/employees/7', 'DELETE'],
+    ])
+    assert.deepEqual(JSON.parse(calls[2].init.body), { employeeCode: 'EMP-007', fullName: 'Example Employee' })
+    assert.deepEqual(JSON.parse(calls[3].init.body), { employeeCode: 'EMP-007', fullName: 'Example Employee', isActive: false })
+    globalThis.fetch = async () => new Response(null, { status: 409 })
+    await assert.rejects(employeesApi.create({ employeeCode: 'EMP-007', fullName: 'Example Employee' }), { status: 409 })
+    globalThis.fetch = async () => new Response(null, { status: 404 })
+    await assert.rejects(employeesApi.get(7), { status: 404 })
+  })
   await t.test('concurrent and late 401s share refresh; POST retry preserves body and headers', async () => {
     session.value = user()
     const calls = []
