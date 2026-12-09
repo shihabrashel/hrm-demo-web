@@ -1,14 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
+import { useSignOut } from '@/auth/useSignOut'
 import { homeForRoles, session } from '@/auth/auth'
 
-const router = useRouter()
+const { signOut, signingOut, signOutError } = useSignOut()
 const home = computed(() => session.value ? homeForRoles(session.value.roles) : null)
-function signOut() {
-  session.value = null
-  void router.replace('/login')
-}
 </script>
 
 <template>
@@ -18,8 +15,8 @@ function signOut() {
       <p class="eyebrow">403 · ACCESS DENIED</p>
       <h1 id="access-title">You are not permitted to access this page.</h1>
       <p class="description">Your account does not have the required permissions. Contact your HR administrator if you need access.</p>
-      <div class="actions"><RouterLink v-if="home" :to="home" class="primary">Go to my workspace <span aria-hidden="true">→</span></RouterLink><button v-if="session" type="button" class="secondary" @click="signOut">Sign out</button><RouterLink v-else to="/login" class="primary">Sign in</RouterLink></div>
-      <p class="footer">HRM · People first. Every day.</p>
+      <div class="actions"><RouterLink v-if="home" :to="home" class="primary">Go to my workspace <span aria-hidden="true">→</span></RouterLink><button v-if="session" type="button" class="secondary" :disabled="signingOut" @click="signOut">Sign out</button><RouterLink v-else to="/login" class="primary">Sign in</RouterLink></div>
+      <p v-if="signOutError" role="alert" style="color: #a33228">{{ signOutError }}</p><p class="footer">HRM · People first. Every day.</p>
     </section>
   </main>
 </template>

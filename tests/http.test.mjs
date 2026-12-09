@@ -6,8 +6,9 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
 const { http, HttpError } = await server.ssrLoadModule('/src/api/http.ts')
 const { session, createSessionStore } = await server.ssrLoadModule('/src/auth/session.ts')
-const { login } = await server.ssrLoadModule('/src/auth/auth.ts')
+const { login, logout } = await server.ssrLoadModule('/src/auth/auth.ts')
 const { employeesApi } = await server.ssrLoadModule('/src/api/employees.ts')
+const { usersApi, validateUserPassword } = await server.ssrLoadModule('/src/api/users.ts')
 const { requirePageAccess } = await server.ssrLoadModule('/src/auth/navigation.ts')
 const originalFetch = globalThis.fetch
 const user = (accessToken = 'old') => ({ userId: 1, username: 'admin', roles: ['HR_ADMIN'], accessToken, refreshToken: 'refresh-token' })
@@ -15,6 +16,84 @@ const unauthorized = () => new Response(null, { status: 401 })
 after(async () => { globalThis.fetch = originalFetch; session.value = null; await server.close() })
 
 test('shared HTTP client', async (t) => {
+  await t.test('logout posts refresh token before clearing session without triggering refresh', async () => {
+    session.value = user()
+    const original = session.value
+    let calls = 0
+    globalThis.fetch = async (url, init) => {
+      calls++
+      assert.equal(url, '/api/v1/auth/logout')
+      assert.equal(init.method, 'POST')
+      assert.equal(init.headers.has('Authorization'), false)
+      assert.deepEqual(JSON.parse(init.body), { refreshToken: 'refresh-token' })
+      assert.equal(session.value, original)
+      return new Response(null, { status: 204 })
+    }
+    await logout()
+    assert.equal(session.value, null)
+    assert.equal(calls, 1)
+    await logout()
+    assert.equal(calls, 1)
+    session.value = user()
+    globalThis.fetch = async () => new Response(null, { status: 503 })
+    await assert.rejects(logout(), { status: 503 })
+    assert.notEqual(session.value, null)
+    globalThis.fetch = async () => { session.value = { ...user(), userId: 2 }; return new Response(null, { status: 204 }) }
+    await logout()
+    assert.equal(session.value.userId, 2)
+  })
+  await t.test('user creation matches employee-linked API contract and surfaces account conflicts', async () => {
+    session.value = user()
+    const input = { employeeId: 7, username: 'alex.smith', password: '  strong password  ' }
+    const account = { id: 12, employeeId: 7, username: 'alex.smith', active: true }
+    globalThis.fetch = async (url, init) => {
+      assert.equal(url, '/api/v1/users')
+      assert.equal(init.method, 'POST')
+      assert.equal(init.headers.get('Authorization'), 'Bearer old')
+      assert.deepEqual(JSON.parse(init.body), input)
+      return Response.json(account, { status: 201 })
+    }
+    assert.deepEqual(await usersApi.create(input), account)
+    for (const detail of ['Username already exists.', 'Employee already has a user account.', 'Employee is inactive.']) {
+      globalThis.fetch = async () => Response.json({ detail }, { status: 409 })
+      await assert.rejects(usersApi.create(input), { status: 409, message: detail })
+    }
+    globalThis.fetch = async () => Response.json({ detail: 'Employee not found.' }, { status: 404 })
+    await assert.rejects(usersApi.create(input), { status: 404, message: 'Employee not found.' })
+    assert.equal(validateUserPassword('a'.repeat(72)), '')
+    assert.match(validateUserPassword('a'.repeat(73)), /72 bytes/)
+    assert.equal(validateUserPassword('é'.repeat(36)), '')
+    assert.match(validateUserPassword('é'.repeat(37)), /72 bytes/)
+    assert.match(validateUserPassword('short'), /8 characters/)
+    assert.match(validateUserPassword('        '), /required/)
+    assert.equal(validateUserPassword('', true), '')
+  })
+  await t.test('user directory, details, status/password updates and deletion match backend contracts', async () => {
+    session.value = user()
+    const account = { id: 12, employeeId: 7, username: 'alex.smith', active: true }
+    const calls = []
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, method: init.method, body: init.body })
+      assert.equal(init.headers.get('Authorization'), 'Bearer old')
+      if (init.method === 'DELETE') return new Response(null, { status: 204 })
+      if (init.method === 'GET' && url.endsWith('/users')) return Response.json([account])
+      if (init.method === 'PUT') return Response.json({ ...account, active: JSON.parse(init.body).isActive })
+      return Response.json(account)
+    }
+    assert.deepEqual(await usersApi.list(), [account])
+    assert.deepEqual(await usersApi.get(12), account)
+    assert.equal((await usersApi.update(12, { isActive: false })).active, false)
+    await usersApi.update(12, { isActive: true, password: ' new-password ' })
+    assert.equal(await usersApi.delete(12), undefined)
+    assert.deepEqual(calls.map(({ url, method }) => [url, method]), [
+      ['/api/v1/users', 'GET'], ['/api/v1/users/12', 'GET'],
+      ['/api/v1/users/12', 'PUT'], ['/api/v1/users/12', 'PUT'], ['/api/v1/users/12', 'DELETE'],
+    ])
+    assert.deepEqual(JSON.parse(calls[2].body), { isActive: false })
+    assert.deepEqual(JSON.parse(calls[3].body), { isActive: true, password: ' new-password ' })
+    globalThis.fetch = async () => new Response(null, { status: 403 })
+    await assert.rejects(usersApi.update(12, { isActive: true }), { status: 403 })
+  })
   await t.test('employee session survives reload and direct /users navigation is denied', async () => {
     const saved = new Map()
     const storage = {

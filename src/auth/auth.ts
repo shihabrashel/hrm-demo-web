@@ -22,3 +22,11 @@ export async function login(username: string, password: string): Promise<string>
   session.value = result
   return home
 }
+
+export async function logout(): Promise<void> {
+  const current = session.value
+  if (!current) return
+  // Logout uses the refresh token directly, even if the access token has expired.
+  await http.post<void>('/auth/logout', { refreshToken: current.refreshToken }, { authenticated: false })
+  if (session.value === current) session.value = null
+}

@@ -27,6 +27,14 @@ async function checkResponse(response: Response): Promise<Response> {
   let message = `Request failed (${response.status}). Please try again.`
   if (response.status === 401) message = expiredMessage
   if (response.status === 403) message = 'You do not have permission to perform this action.'
+  if ([400, 404, 409].includes(response.status)) {
+    try {
+      const problem: unknown = await response.clone().json()
+      if (problem && typeof problem === 'object' && 'detail' in problem && typeof problem.detail === 'string') {
+        message = problem.detail.slice(0, 500)
+      }
+    } catch { /* Keep the fallback for non-JSON error responses. */ }
+  }
   if (response.status === 429) {
     const retryAfter = response.headers.get('Retry-After')
     message = retryAfter ? `Too many attempts. Try again in ${retryAfter} seconds.` : 'Too many attempts. Try again shortly.'

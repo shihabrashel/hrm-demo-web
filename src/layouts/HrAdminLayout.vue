@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
+import { useSignOut } from '@/auth/useSignOut'
 import MenuTree from '@/components/MenuTree.vue'
 import { fetchMenus, type MenuItem } from '@/api/menus'
 import { session } from '@/auth/auth'
@@ -10,7 +11,7 @@ const loading = ref(false)
 const error = ref('')
 const sidebarOpen = ref(false)
 const route = useRoute()
-const router = useRouter()
+const { signOut, signingOut, signOutError } = useSignOut()
 const controller = new AbortController()
 async function loadMenus() {
   if (loading.value || !session.value?.roles.includes('HR_ADMIN')) return
@@ -23,10 +24,6 @@ async function loadMenus() {
   } finally {
     loading.value = false
   }
-}
-function signOut() {
-  session.value = null
-  void router.replace('/login')
 }
 onMounted(loadMenus)
 onBeforeUnmount(() => controller.abort())
@@ -44,11 +41,11 @@ onBeforeUnmount(() => controller.abort())
         <MenuTree v-else :items="menus" />
         <p v-if="!loading && !error && !menus.length" class="menu-status">No menu items available.</p>
       </nav>
-      <div class="sidebar-footer"><span>HR administrator</span><button type="button" @click="signOut">Sign out</button></div>
+      <div class="sidebar-footer"><span>HR administrator</span><button type="button" :disabled="signingOut" @click="signOut">Sign out</button></div>
     </aside>
     <div class="workspace">
       <header class="topbar"><button class="mobile-toggle" type="button" :aria-expanded="sidebarOpen" aria-label="Toggle navigation" @click="sidebarOpen = !sidebarOpen">☰</button><span>{{ route.meta.title ?? 'Workspace' }}</span><span class="role-badge">HR Admin</span></header>
-      <main class="page-content"><RouterView /></main>
+      <main class="page-content"><p v-if="signOutError" role="alert" style="color: #a33228">{{ signOutError }}</p><RouterView /></main>
     </div>
   </div>
 </template>

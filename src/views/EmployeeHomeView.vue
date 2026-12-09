@@ -1,27 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useSignOut } from '@/auth/useSignOut'
 import { session } from '@/auth/auth'
 
-const router = useRouter()
+const { signOut, signingOut, signOutError } = useSignOut()
 const displayName = computed(() => session.value?.username || 'there')
 const initials = computed(() => session.value?.username?.slice(0, 2).toUpperCase() || 'ME')
 const today = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(new Date())
-function signOut() {
-  session.value = null
-  void router.replace('/login')
-}
 </script>
 
 <template>
   <div class="employee-workspace">
     <header class="topbar">
       <a class="brand" href="#main-content" aria-label="HRM workspace, skip to content"><span class="brand-mark">h.</span> HRM <span class="brand-caption">WORKSPACE</span></a>
-      <div class="account"><span class="account-role">Employee workspace</span><span class="avatar" aria-hidden="true">{{ initials }}</span><button class="sign-out" type="button" @click="signOut">Sign out <span aria-hidden="true">↗</span></button></div>
+      <div class="account"><span class="account-role">Employee workspace</span><span class="avatar" aria-hidden="true">{{ initials }}</span><button class="sign-out" type="button" :disabled="signingOut" @click="signOut">Sign out <span aria-hidden="true">↗</span></button></div>
     </header>
 
     <main id="main-content" class="main-content" tabindex="-1">
-      <div class="page-heading"><p class="eyebrow">MY WORKSPACE</p><p class="date">{{ today }}</p></div>
+      <p v-if="signOutError" role="alert" style="color: #a33228">{{ signOutError }}</p><div class="page-heading"><p class="eyebrow">MY WORKSPACE</p><p class="date">{{ today }}</p></div>
       <section class="welcome" aria-labelledby="welcome-title">
         <div class="welcome-copy"><span class="welcome-label"><span aria-hidden="true"></span> YOUR EVERYDAY, CONNECTED</span><h1 id="welcome-title">Welcome back, {{ displayName }}.</h1><p>A little clarity for your workday.<br />Your people, your schedule, your space to get things done.</p><a href="#workday" class="welcome-link">Explore your workspace <span aria-hidden="true">↓</span></a></div>
         <div class="welcome-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="art-note"><span class="note-check">✓</span><div><strong>A fresh start</strong><span>Make today a good day.</span></div></div><span class="art-spark spark-one">✦</span><span class="art-spark spark-two">✦</span></div>
