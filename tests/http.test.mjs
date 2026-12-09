@@ -1,18 +1,85 @@
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { createServer } from 'vite'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
 const { http, HttpError } = await server.ssrLoadModule('/src/api/http.ts')
-const { session } = await server.ssrLoadModule('/src/auth/session.ts')
+const { session, createSessionStore } = await server.ssrLoadModule('/src/auth/session.ts')
 const { login } = await server.ssrLoadModule('/src/auth/auth.ts')
 const { employeesApi } = await server.ssrLoadModule('/src/api/employees.ts')
+const { requirePageAccess } = await server.ssrLoadModule('/src/auth/navigation.ts')
 const originalFetch = globalThis.fetch
 const user = (accessToken = 'old') => ({ userId: 1, username: 'admin', roles: ['HR_ADMIN'], accessToken, refreshToken: 'refresh-token' })
 const unauthorized = () => new Response(null, { status: 401 })
 after(async () => { globalThis.fetch = originalFetch; session.value = null; await server.close() })
 
 test('shared HTTP client', async (t) => {
+  await t.test('employee session survives reload and direct /users navigation is denied', async () => {
+    const saved = new Map()
+    const storage = {
+      getItem: key => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value),
+      removeItem: key => saved.delete(key),
+    }
+    const firstLoad = createSessionStore(storage)
+    firstLoad.value = { ...user(), username: 'employee', roles: ['EMPLOYEE'] }
+    const reloaded = createSessionStore(storage)
+    assert.deepEqual(reloaded.value, firstLoad.value)
+    session.value = reloaded.value
+    const component = { template: '<div />' }
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/login', component }, { path: '/access-denied', component },
+      { path: '/', component, meta: { role: 'HR_ADMIN' }, children: [{ path: 'users', component }] },
+    ] })
+    router.beforeEach(requirePageAccess)
+    await router.push('/users')
+    assert.equal(router.currentRoute.value.path, '/access-denied')
+    assert.equal(session.value.username, 'employee')
+    reloaded.value = { ...reloaded.value, accessToken: 'refreshed-token' }
+    assert.equal(createSessionStore(storage).value.accessToken, 'refreshed-token')
+    reloaded.value = null
+    assert.equal(saved.size, 0)
+    assert.equal(createSessionStore(storage).value, null)
+    saved.set('hrm.session', '{broken-json')
+    assert.equal(createSessionStore(storage).value, null)
+    assert.equal(saved.size, 0)
+    saved.set('hrm.session', JSON.stringify({ roles: ['HR_ADMIN'] }))
+    assert.equal(createSessionStore(storage).value, null)
+    const blocked = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } }
+    const inMemory = createSessionStore(blocked)
+    inMemory.value = user()
+    assert.equal(inMemory.value.username, 'admin')
+    inMemory.value = null
+  })
+  await t.test('page access keeps authentication and role denial separate', async () => {
+    const component = { template: '<div />' }
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/login', component },
+      { path: '/access-denied', component },
+      { path: '/employee', component, meta: { role: 'EMPLOYEE' } },
+      { path: '/hrm', component, meta: { role: 'HR_ADMIN' }, children: [
+        { path: 'employees', component },
+      ] },
+    ] })
+    router.beforeEach(requirePageAccess)
+    session.value = null
+    await router.push('/hrm/employees')
+    assert.equal(router.currentRoute.value.path, '/login')
+    session.value = { ...user(), roles: ['EMPLOYEE'] }
+    const employeeSession = session.value
+    await router.push('/hrm/employees')
+    assert.equal(router.currentRoute.value.path, '/access-denied')
+    assert.equal(session.value, employeeSession)
+    await router.push('/employee')
+    assert.equal(router.currentRoute.value.path, '/employee')
+    session.value = user()
+    await router.push('/access-denied')
+    await router.push('/employee')
+    assert.equal(router.currentRoute.value.path, '/access-denied')
+    await router.push('/hrm/employees')
+    assert.equal(router.currentRoute.value.path, '/hrm/employees')
+  })
   await t.test('employee CRUD matches backend methods, payloads and response fields', async () => {
     session.value = user()
     const calls = []

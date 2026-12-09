@@ -1,4 +1,4 @@
-import { homeForRoles, session } from "@/auth/auth.ts";
+import { requirePageAccess } from "@/auth/navigation";
 import { createRouter, createWebHistory } from "vue-router";
 
 const router = createRouter({
@@ -6,6 +6,7 @@ const router = createRouter({
   routes: [
     { path: "/", redirect: "/login" },
     { path: "/login", component: () => import("../views/LoginView.vue") },
+    { path: "/access-denied", component: () => import("../views/AccessDeniedView.vue") },
     {
       path: "/",
       component: () => import("../layouts/HrAdminLayout.vue"),
@@ -25,16 +26,6 @@ const router = createRouter({
   ],
 });
 
-router.beforeEach((to) => {
-  const requiredRole = to.meta.role;
-  if (typeof requiredRole !== "string") return;
-
-  const user = session.value;
-  if (!user) return "/login";
-
-  if (!user.roles.includes(requiredRole)) {
-    return homeForRoles(user.roles) ?? "/login";
-  }
-});
+router.beforeEach(requirePageAccess);
 
 export default router;
