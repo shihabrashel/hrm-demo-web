@@ -46,3 +46,7 @@ npm run build
 ```sh
 npm run lint
 ```
+
+### API configuration
+
+The web project's `.env` sets `VITE_API_VERSION=1`, which sends login requests to `/api/v1/auth/login`. Copy `.env.example` when setting up another environment. A leading `v` is also accepted. Restart `npm run dev` after changing environment values; production builds read these values at build time. The development server proxies `/api` requests to `http://localhost:8080`.
