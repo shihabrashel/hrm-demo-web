@@ -16,6 +16,9 @@ const router = createRouter({
         { path: "hrm/employees", component: () => import("../views/EmployeesView.vue"), meta: { title: "Employees" } },
         { path: "hrm/rosters", component: () => import("../views/RostersView.vue"), meta: { title: "Rosters" } },
         { path: "users", component: () => import("../views/UsersView.vue"), meta: { title: "Users" } },
+        { path: "logs/application", component: () => import("../views/LogsView.vue"), props: { kind: "application" }, meta: { title: "Application Log" } },
+        { path: "logs/audit/employees", component: () => import("../views/LogsView.vue"), props: { kind: "EMPLOYEE" }, meta: { title: "Employee Audit Log" } },
+        { path: "logs/audit/users", component: () => import("../views/LogsView.vue"), props: { kind: "USER" }, meta: { title: "User Audit Log" } },
       ],
     },
     {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { createServer } from 'vite'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { effectScope } from 'vue'
 
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
 const { http, HttpError } = await server.ssrLoadModule('/src/api/http.ts')
@@ -9,6 +10,8 @@ const { session, createSessionStore } = await server.ssrLoadModule('/src/auth/se
 const { login, logout } = await server.ssrLoadModule('/src/auth/auth.ts')
 const { employeesApi } = await server.ssrLoadModule('/src/api/employees.ts')
 const { usersApi, validateUserPassword } = await server.ssrLoadModule('/src/api/users.ts')
+const { logsApi } = await server.ssrLoadModule('/src/api/logs.ts')
+const { useCursorLogs } = await server.ssrLoadModule('/src/composables/useCursorLogs.ts')
 const { requirePageAccess } = await server.ssrLoadModule('/src/auth/navigation.ts')
 const originalFetch = globalThis.fetch
 const user = (accessToken = 'old') => ({ userId: 1, username: 'admin', roles: ['HR_ADMIN'], accessToken, refreshToken: 'refresh-token' })
@@ -16,6 +19,92 @@ const unauthorized = () => new Response(null, { status: 401 })
 after(async () => { globalThis.fetch = originalFetch; session.value = null; await server.close() })
 
 test('shared HTTP client', async (t) => {
+  await t.test('application and audit logs send exact cursor, severity, entity and size filters', async () => {
+    session.value = user()
+    const calls = []
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.method, 'GET')
+      assert.equal(init.headers.get('Authorization'), 'Bearer old')
+      calls.push(new URL(url))
+      return Response.json({ items: [], nextBeforeId: null })
+    }
+    assert.deepEqual(await logsApi.application({ size: 20 }), { items: [], nextBeforeId: null })
+    await logsApi.application({ size: 100, beforeId: 60, level: 'CRITICAL' })
+    await logsApi.audit('EMPLOYEE', { size: 10, entityId: 7, beforeId: 40 })
+    await logsApi.audit('USER', { size: 50 })
+    assert.deepEqual(calls.map(url => url.pathname), ['/api/v1/logs/application', '/api/v1/logs/application', '/api/v1/logs/audit', '/api/v1/logs/audit'])
+    assert.deepEqual(Object.fromEntries(calls[0].searchParams), { size: '20' })
+    assert.deepEqual(Object.fromEntries(calls[1].searchParams), { size: '100', beforeId: '60', level: 'CRITICAL' })
+    assert.deepEqual(Object.fromEntries(calls[2].searchParams), { size: '10', beforeId: '40', entityType: 'EMPLOYEE', entityId: '7' })
+    assert.deepEqual(Object.fromEntries(calls[3].searchParams), { size: '50', entityType: 'USER' })
+  })
+  await t.test('cursor navigation returns to visited pages and resets history for filters and refresh', async () => {
+    const scope = effectScope()
+    const calls = []
+    const pages = new Map([
+      [undefined, { items: [{ id: 30 }, { id: 29 }], nextBeforeId: 29 }],
+      [29, { items: [{ id: 28 }, { id: 27 }], nextBeforeId: 27 }],
+      [27, { items: [{ id: 26 }], nextBeforeId: null }],
+    ])
+    const pager = scope.run(() => useCursorLogs(async (query, cursor) => {
+      calls.push({ query, cursor })
+      return pages.get(cursor)
+    }, { size: 2 }))
+    try {
+      await pager.reset()
+      assert.equal(pager.hasPrevious.value, false)
+      await pager.next()
+      assert.equal(pager.pageIndex.value, 1)
+      assert.deepEqual(pager.items.value.map(row => row.id), [28, 27])
+      await pager.next()
+      assert.equal(pager.hasNext.value, false)
+      const count = calls.length
+      await pager.next()
+      assert.equal(calls.length, count)
+      await pager.previous()
+      assert.deepEqual(pager.items.value.map(row => row.id), [28, 27])
+      assert.equal(calls.at(-1).cursor, 29)
+      await pager.reset({ size: 10, level: 'ERROR' })
+      assert.equal(pager.pageIndex.value, 0)
+      assert.equal(pager.hasPrevious.value, false)
+      assert.deepEqual(calls.at(-1), { query: { size: 10, level: 'ERROR' }, cursor: undefined })
+      await pager.next()
+      await pager.reset()
+      assert.equal(pager.pageIndex.value, 0)
+      assert.deepEqual(calls.at(-1).query, { size: 10, level: 'ERROR' })
+    } finally { scope.stop() }
+  })
+  await t.test('cursor requests ignore stale responses, retry errors and abort on view disposal', async () => {
+    const scope = effectScope()
+    const pending = []
+    const pager = scope.run(() => useCursorLogs((query, cursor, signal) => new Promise((resolve, reject) => {
+      pending.push({ query, cursor, signal, resolve, reject })
+    }), { size: 20 }))
+    const first = pager.reset()
+    const second = pager.reset({ size: 10, entityId: 7 })
+    assert.equal(pending[0].signal.aborted, true)
+    pending[1].resolve({ items: [{ id: 9 }], nextBeforeId: null })
+    await second
+    pending[0].resolve({ items: [{ id: 99 }], nextBeforeId: 99 })
+    await first
+    assert.deepEqual(pager.items.value, [{ id: 9 }])
+    assert.equal(pager.hasNext.value, false)
+    const failure = pager.reset()
+    pending[2].reject(new Error('Unable to load logs'))
+    await failure
+    assert.equal(pager.error.value, 'Unable to load logs')
+    assert.equal(pager.loading.value, false)
+    const retry = pager.load()
+    pending[3].resolve({ items: [], nextBeforeId: null })
+    await retry
+    assert.equal(pager.error.value, '')
+    const final = pager.load()
+    scope.stop()
+    assert.equal(pending[4].signal.aborted, true)
+    pending[4].resolve({ items: [{ id: 77 }], nextBeforeId: 77 })
+    await final
+    assert.deepEqual(pager.items.value, [])
+  })
   await t.test('logout posts refresh token before clearing session without triggering refresh', async () => {
     session.value = user()
     const original = session.value

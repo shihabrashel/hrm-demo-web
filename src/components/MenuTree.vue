@@ -9,6 +9,11 @@ const sortedItems = computed(() =>
   [...props.items].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
 );
 const icons: Record<string, string> = {
+  "file-text": "M14 2H6v20h14V8l-6-6Zm0 0v6h6M9 12h8M9 16h8",
+  "scroll-text": "M8 3h12v14a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-2h12v2a3 3 0 0 0 6 0M8 3v12M11 7h6M11 11h6",
+  "logs": "M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1",
+  "list": "M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1",
+  "history": "M3 4v5h5M3 9a9 9 0 1 1 0 6M12 7v5l3 2",
   building: "M4 21V3h16v18M9 21v-4h6v4M8 7h1m6 0h1M8 11h1m6 0h1",
   users:
     "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8m8-7.87a4 4 0 0 1 0 7.75",
