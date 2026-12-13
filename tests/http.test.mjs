@@ -22,7 +22,7 @@ test('shared HTTP client', async (t) => {
     let calls = 0
     globalThis.fetch = async (url, init) => {
       calls++
-      assert.equal(url, '/api/v1/auth/logout')
+      assert.equal(url, 'http://localhost:8080/api/v1/auth/logout')
       assert.equal(init.method, 'POST')
       assert.equal(init.headers.has('Authorization'), false)
       assert.deepEqual(JSON.parse(init.body), { refreshToken: 'refresh-token' })
@@ -47,7 +47,7 @@ test('shared HTTP client', async (t) => {
     const input = { employeeId: 7, username: 'alex.smith', password: '  strong password  ' }
     const account = { id: 12, employeeId: 7, username: 'alex.smith', active: true }
     globalThis.fetch = async (url, init) => {
-      assert.equal(url, '/api/v1/users')
+      assert.equal(url, 'http://localhost:8080/api/v1/users')
       assert.equal(init.method, 'POST')
       assert.equal(init.headers.get('Authorization'), 'Bearer old')
       assert.deepEqual(JSON.parse(init.body), input)
@@ -86,8 +86,8 @@ test('shared HTTP client', async (t) => {
     await usersApi.update(12, { isActive: true, password: ' new-password ' })
     assert.equal(await usersApi.delete(12), undefined)
     assert.deepEqual(calls.map(({ url, method }) => [url, method]), [
-      ['/api/v1/users', 'GET'], ['/api/v1/users/12', 'GET'],
-      ['/api/v1/users/12', 'PUT'], ['/api/v1/users/12', 'PUT'], ['/api/v1/users/12', 'DELETE'],
+      ['http://localhost:8080/api/v1/users', 'GET'], ['http://localhost:8080/api/v1/users/12', 'GET'],
+      ['http://localhost:8080/api/v1/users/12', 'PUT'], ['http://localhost:8080/api/v1/users/12', 'PUT'], ['http://localhost:8080/api/v1/users/12', 'DELETE'],
     ])
     assert.deepEqual(JSON.parse(calls[2].body), { isActive: false })
     assert.deepEqual(JSON.parse(calls[3].body), { isActive: true, password: ' new-password ' })
@@ -177,8 +177,8 @@ test('shared HTTP client', async (t) => {
     assert.equal((await employeesApi.update(7, { employeeCode: employee.employeeCode, fullName: employee.fullName, isActive: false })).active, false)
     assert.equal(await employeesApi.delete(7), undefined)
     assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
-      ['/api/v1/employees', 'GET'], ['/api/v1/employees/7', 'GET'],
-      ['/api/v1/employees', 'POST'], ['/api/v1/employees/7', 'PUT'], ['/api/v1/employees/7', 'DELETE'],
+      ['http://localhost:8080/api/v1/employees', 'GET'], ['http://localhost:8080/api/v1/employees/7', 'GET'],
+      ['http://localhost:8080/api/v1/employees', 'POST'], ['http://localhost:8080/api/v1/employees/7', 'PUT'], ['http://localhost:8080/api/v1/employees/7', 'DELETE'],
     ])
     assert.deepEqual(JSON.parse(calls[2].init.body), { employeeCode: 'EMP-007', fullName: 'Example Employee' })
     assert.deepEqual(JSON.parse(calls[3].init.body), { employeeCode: 'EMP-007', fullName: 'Example Employee', isActive: false })
@@ -210,7 +210,7 @@ test('shared HTTP client', async (t) => {
     await Promise.all([http.post('/employees', { name: 'Example' }, { headers: { 'X-Test': 'keep' } }), http.get('/menus')])
     releaseLate()
     assert.deepEqual(await lateRequest, { ok: true })
-    assert.equal(calls.filter(c => c.url === '/api/v1/auth/refresh').length, 1)
+    assert.equal(calls.filter(c => c.url === 'http://localhost:8080/api/v1/auth/refresh').length, 1)
     const posts = calls.filter(c => c.url.endsWith('/employees'))
     assert.equal(posts.length, 2)
     assert.equal(posts[0].init.body, posts[1].init.body)
@@ -238,7 +238,7 @@ test('shared HTTP client', async (t) => {
     let count = 0
     globalThis.fetch = async (url, init) => {
       count++
-      assert.equal(url, '/api/v1/auth/login')
+      assert.equal(url, 'http://localhost:8080/api/v1/auth/login')
       assert.equal(init.headers.has('Authorization'), false)
       assert.deepEqual(JSON.parse(init.body), { userName: 'admin', password: 'wrong' })
       return unauthorized()

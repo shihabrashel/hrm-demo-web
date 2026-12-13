@@ -49,7 +49,7 @@ npm run lint
 
 ### API configuration
 
-The web project's `.env` sets `VITE_API_VERSION=1`, which sends login requests to `/api/v1/auth/login`. Copy `.env.example` when setting up another environment. A leading `v` is also accepted. Restart `npm run dev` after changing environment values; production builds read these values at build time. The development server proxies `/api` requests to `http://localhost:8080`.
+The web project's `.env` defines `VITE_API_BASE_URL=http://localhost:8080` and `VITE_API_VERSION=1`. The shared API helper combines them into full URLs, such as `http://localhost:8080/api/v1/auth/login`. Browser requests go directly to the backend; there is no Vite proxy. Set the base URL to the backend origin (or deployment prefix), without `/api/v1`. Copy `.env.example` for new environments. Restart `npm run dev` after changes; production builds embed these public values at build time and must be rebuilt when they change. When frontend and backend origins differ, configure backend CORS to allow the frontend origin, preflight requests, `Content-Type` and `Authorization` headers, and the HTTP methods used by the client.
 
 ### Shared HTTP client
 
