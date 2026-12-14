@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { employeesApi, type Employee } from "@/api/employees";
+import { useUserIdentity } from "@/composables/useUserIdentity";
 import {
   validateUserPassword,
   type CreateUser,
@@ -20,9 +21,9 @@ const loading = ref(false);
 const employeeError = ref("");
 const validation = ref("");
 const showPassword = ref(false);
+const { email, username } = useUserIdentity(props.account?.username);
 const form = reactive({
   employeeId: "",
-  username: props.account?.username ?? "",
   password: "",
   confirmPassword: "",
   isActive: props.account?.active ?? true,
@@ -59,9 +60,14 @@ function submit() {
       ...(form.password ? { password: form.password } : {}),
     });
   } else {
-    const username = form.username.trim();
+    const usernameValue = username.value.trim();
+    const emailValue = email.value.trim();
     const employeeId = Number(form.employeeId);
-    if (!username || username.length > 100) {
+    if (!emailValue || emailValue.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(emailValue)) {
+      validation.value = "Enter a valid email address of up to 254 characters.";
+      return;
+    }
+    if (!usernameValue || usernameValue.length > 100) {
       validation.value = "Enter a username of up to 100 characters.";
       return;
     }
@@ -69,7 +75,7 @@ function submit() {
       validation.value = "Select an active employee.";
       return;
     }
-    emit("create", { employeeId, username, password: form.password });
+    emit("create", { employeeId, email: emailValue, username: usernameValue, password: form.password });
   }
 }
 onMounted(() => {
@@ -89,38 +95,41 @@ onBeforeUnmount(() => {
       {{ employeeError }} <button type="button" @click="loadEmployees">Try again</button>
     </p>
     <fieldset :disabled="busy">
-      <template v-if="!account"
-        ><label for="user-employee">Employee <span aria-hidden="true">*</span></label
-        ><select
-          id="user-employee"
-          v-model="form.employeeId"
-          required
-          :disabled="loading || !!employeeError"
-        >
-          <option disabled value="">
-            {{ loading ? "Loading employees…" : "Select an employee" }}
-          </option>
+      <template v-if="!account">
+        <label for="user-employee">Employee <span aria-hidden="true">*</span></label>
+        <select id="user-employee" v-model="form.employeeId" required :disabled="loading || !!employeeError">
+          <option disabled value="">{{ loading ? 'Loading employees…' : 'Select an employee' }}</option>
           <option v-for="employee in eligible" :key="employee.id" :value="String(employee.id)">
             {{ employee.fullName }} · {{ employee.employeeCode }}
           </option>
         </select>
-        <p class="hint">
-          {{
-            !loading && !employeeError && !eligible.length
-              ? "No eligible employees available. Add or activate an employee first."
-              : "Choose an active employee to link to this account."
-          }}
-        </p>
-        <label for="user-name">Username <span aria-hidden="true">*</span></label
-        ><input
+        <p class="hint">{{ !loading && !employeeError && !eligible.length ? 'No eligible employees available. Add or activate an employee first.' : 'Choose an active employee to link to this account.' }}</p>
+        <label for="user-email">Email <span aria-hidden="true">*</span></label>
+        <input
+          id="user-email"
+          v-model="email"
+          name="email"
+          type="email"
+          autocomplete="email"
+          maxlength="254"
+          required
+          placeholder="e.g. alex@example.com"
+          aria-describedby="user-email-hint"
+        />
+        <p id="user-email-hint" class="hint">Enter the email address for sign-in verification codes.</p>
+        <label for="user-name">Username <span aria-hidden="true">*</span></label>
+        <input
           id="user-name"
-          v-model="form.username"
+          v-model="username"
           name="username"
           autocomplete="off"
           maxlength="100"
           required
-          placeholder="e.g. alex.smith"
-      /></template>
+          placeholder="Automatically filled from email"
+          aria-describedby="user-name-hint"
+        />
+        <p id="user-name-hint" class="hint">Your email is used as the username by default. You can change the username (up to 100 characters).</p>
+      </template>
       <div v-else class="account-info">
         <span>Username</span><strong>{{ account.username }}</strong>
         <p>The username and employee link cannot be changed.</p>

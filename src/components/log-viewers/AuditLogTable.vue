@@ -1,0 +1,7 @@
+<script setup lang="ts">
+import type { AuditLog, AuditEntityType } from '@/api/logs'
+import { formatDate, badgeClass, changeSummary } from './format'
+defineProps<{ items: AuditLog[]; entityType: AuditEntityType }>()
+const emit = defineEmits<{ select: [row: AuditLog] }>()
+</script>
+<template><table><caption class="sr-only">{{ entityType }} audit records</caption><thead><tr><th scope="col">Time / ID</th><th scope="col">Action</th><th scope="col">{{ entityType === 'EMPLOYEE' ? 'Employee' : 'User' }}</th><th scope="col">Changed by</th><th scope="col">Changes / source</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody><tr v-for="row in items" :key="row.id"><td class="time-cell"><time :datetime="row.changedAt">{{ formatDate(row.changedAt) }}</time><small>#{{ row.id }}</small></td><td><span class="badge" :class="badgeClass(row.action)">{{ row.action }}</span></td><td>#{{ row.entityId }}</td><td><span>{{ row.changedByUsername ?? (row.changedBy === null ? 'System' : `User #${row.changedBy}`) }}</span><small v-if="row.changedByUsername && row.changedBy !== null">ID: {{ row.changedBy }}</small></td><td><span class="change-preview">{{ changeSummary(row.changes) }}</span><small>{{ row.changeSource ?? 'Source not recorded' }}</small></td><td><button class="detail-button" type="button" :aria-label="`View audit log ${row.id}`" @click="emit('select', row)">Details <span aria-hidden="true">↗</span></button></td></tr></tbody></table></template>

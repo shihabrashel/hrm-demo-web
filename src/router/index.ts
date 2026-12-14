@@ -1,4 +1,4 @@
-import { requirePageAccess } from "@/auth/navigation";
+import { requirePageAccess, requireOtpChallenge } from "@/auth/navigation";
 import { createRouter, createWebHistory } from "vue-router";
 
 const router = createRouter({
@@ -6,6 +6,7 @@ const router = createRouter({
   routes: [
     { path: "/", redirect: "/login" },
     { path: "/login", component: () => import("../views/LoginView.vue") },
+    { path: "/verify-otp", component: () => import("../views/VerifyOtpView.vue"), beforeEnter: requireOtpChallenge },
     { path: "/access-denied", component: () => import("../views/AccessDeniedView.vue") },
     {
       path: "/",
@@ -16,9 +17,9 @@ const router = createRouter({
         { path: "hrm/employees", component: () => import("../views/EmployeesView.vue"), meta: { title: "Employees" } },
         { path: "hrm/rosters", component: () => import("../views/RostersView.vue"), meta: { title: "Rosters" } },
         { path: "users", component: () => import("../views/UsersView.vue"), meta: { title: "Users" } },
-        { path: "logs/application", component: () => import("../views/LogsView.vue"), props: { kind: "application" }, meta: { title: "Application Log" } },
-        { path: "logs/audit/employees", component: () => import("../views/LogsView.vue"), props: { kind: "EMPLOYEE" }, meta: { title: "Employee Audit Log" } },
-        { path: "logs/audit/users", component: () => import("../views/LogsView.vue"), props: { kind: "USER" }, meta: { title: "User Audit Log" } },
+        { path: "logs/application", component: () => import("../views/ApplicationLogsView.vue"), meta: { title: "Application Log" } },
+        { path: "logs/audit/employees", component: () => import("../views/AuditLogsView.vue"), props: { entityType: "EMPLOYEE" }, meta: { title: "Employee Audit Log" } },
+        { path: "logs/audit/users", component: () => import("../views/AuditLogsView.vue"), props: { entityType: "USER" }, meta: { title: "User Audit Log" } },
       ],
     },
     {

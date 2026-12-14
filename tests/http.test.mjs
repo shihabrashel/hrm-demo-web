@@ -2,23 +2,150 @@ import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { createServer } from 'vite'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { effectScope } from 'vue'
+import { createSSRApp, effectScope } from 'vue'
+import { renderToString } from '@vue/server-renderer'
 
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
 const { http, HttpError } = await server.ssrLoadModule('/src/api/http.ts')
 const { session, createSessionStore } = await server.ssrLoadModule('/src/auth/session.ts')
-const { login, logout } = await server.ssrLoadModule('/src/auth/auth.ts')
+const { login, verifyOtp, logout } = await server.ssrLoadModule('/src/auth/auth.ts')
 const { employeesApi } = await server.ssrLoadModule('/src/api/employees.ts')
 const { usersApi, validateUserPassword } = await server.ssrLoadModule('/src/api/users.ts')
 const { logsApi } = await server.ssrLoadModule('/src/api/logs.ts')
 const { useCursorLogs } = await server.ssrLoadModule('/src/composables/useCursorLogs.ts')
-const { requirePageAccess } = await server.ssrLoadModule('/src/auth/navigation.ts')
+const { useUserIdentity } = await server.ssrLoadModule('/src/composables/useUserIdentity.ts')
+const { requirePageAccess, requireOtpChallenge } = await server.ssrLoadModule('/src/auth/navigation.ts')
+const { pendingLogin, createPendingLoginStore } = await server.ssrLoadModule('/src/auth/pendingLogin.ts')
 const originalFetch = globalThis.fetch
 const user = (accessToken = 'old') => ({ userId: 1, username: 'admin', roles: ['HR_ADMIN'], accessToken, refreshToken: 'refresh-token' })
 const unauthorized = () => new Response(null, { status: 401 })
 after(async () => { globalThis.fetch = originalFetch; session.value = null; await server.close() })
 
 test('shared HTTP client', async (t) => {
+  await t.test('OTP challenge survives reload with original expiry and is never an authenticated session', async () => {
+    const values = new Map()
+    const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) }
+    let now = 1000
+    const first = createPendingLoginStore(storage, () => now)
+    first.begin({ challengeId: 'A'.repeat(43), expiresInSeconds: 300 }, 'employee')
+    const saved = JSON.parse(values.get('hrm.pending-login'))
+    assert.deepEqual(Object.keys(saved).sort(), ['challengeId', 'expiresAt', 'username'])
+    now = 31000
+    const reloaded = createPendingLoginStore(storage, () => now)
+    assert.equal(reloaded.active().expiresAt, 301000)
+    assert.equal(reloaded.active().username, 'employee')
+    session.value = null
+    pendingLogin.begin({ challengeId: 'A'.repeat(43), expiresInSeconds: 300 }, 'employee')
+    const component = { template: '<div />' }
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/login', component }, { path: '/verify-otp', component, beforeEnter: requireOtpChallenge },
+      { path: '/employee', component, meta: { role: 'EMPLOYEE' } },
+    ] })
+    router.beforeEach(requirePageAccess)
+    await router.push('/verify-otp')
+    assert.equal(router.currentRoute.value.path, '/verify-otp')
+    assert.equal(session.value, null)
+    await router.push('/employee')
+    assert.equal(router.currentRoute.value.path, '/login')
+    pendingLogin.clear()
+    await router.push('/verify-otp')
+    assert.equal(router.currentRoute.value.path, '/login')
+    now = 301001
+    assert.equal(createPendingLoginStore(storage, () => now).active(), null)
+    assert.equal(values.size, 0)
+    values.set('hrm.pending-login', 'broken-json')
+    assert.equal(createPendingLoginStore(storage).active(), null)
+    assert.equal(values.size, 0)
+  })
+  await t.test('separate application and audit components render their own data safely', async () => {
+    const { default: ApplicationLogTable } = await server.ssrLoadModule('/src/components/log-viewers/ApplicationLogTable.vue')
+    const { default: AuditLogTable } = await server.ssrLoadModule('/src/components/log-viewers/AuditLogTable.vue')
+    const { default: AuditLogDetails } = await server.ssrLoadModule('/src/components/log-viewers/AuditLogDetails.vue')
+    const appHtml = await renderToString(createSSRApp(ApplicationLogTable, { items: [{ id: 1, loggedAt: '2026-12-14T00:00:00Z', level: 'ERROR', eventCode: 'TEST_EVENT', message: '<script>bad()</script>', userId: null }] }))
+    assert.match(appHtml, /TEST_EVENT/)
+    assert.match(appHtml, /&lt;script&gt;/)
+    assert.doesNotMatch(appHtml, /<script>/)
+    const audit = { id: 2, entityType: 'EMPLOYEE', entityId: 7, action: 'UPDATED', changes: { fullName: { old: 'Old', new: 'New' } }, changedBy: 1, changedByUsername: 'admin', changeSource: 'APPLICATION', changedAt: '2026-12-14T00:00:00Z' }
+    const auditHtml = await renderToString(createSSRApp(AuditLogTable, { items: [audit], entityType: 'EMPLOYEE' }))
+    assert.match(auditHtml, /admin/)
+    assert.match(auditHtml, /fullName/)
+    const details = await renderToString(createSSRApp(AuditLogDetails, { record: audit }))
+    assert.match(details, /Captured changes/)
+    assert.match(details, /Old/)
+    assert.match(details, /New/)
+  })
+  await t.test('email defaults username while preserving an explicit username override', () => {
+    const identity = useUserIdentity()
+    assert.equal(identity.username.value, '')
+    identity.email.value = 'alex@example.com'
+    assert.equal(identity.username.value, 'alex@example.com')
+    identity.email.value = 'alex.smith@example.com'
+    assert.equal(identity.username.value, 'alex.smith@example.com')
+    identity.username.value = 'alex.smith'
+    identity.email.value = 'new-address@example.com'
+    assert.equal(identity.username.value, 'alex.smith')
+    identity.username.value = ''
+    identity.email.value = 'other@example.com'
+    assert.equal(identity.username.value, '')
+    identity.username.value = 'other@example.com'
+    identity.email.value = '  trimmed@example.com  '
+    assert.equal(identity.username.value, 'trimmed@example.com')
+    assert.equal(useUserIdentity('existing-user').username.value, 'existing-user')
+  })
+  await t.test('password login returns only a challenge; tokens and role routing require OTP verification', async () => {
+    const challenge = { challengeId: 'A'.repeat(43), expiresInSeconds: 300 }
+    for (const [role, home] of [['HR_ADMIN', '/hr-admin'], ['EMPLOYEE', '/employee']]) {
+      session.value = null
+      const calls = []
+      globalThis.fetch = async (url, init) => {
+        calls.push(url)
+        assert.equal(init.headers.has('Authorization'), false)
+        if (url.endsWith('/auth/login')) {
+          assert.deepEqual(JSON.parse(init.body), { userName: 'admin', password: 'password' })
+          return Response.json(challenge)
+        }
+        assert.equal(url, 'http://localhost:8080/api/v1/auth/verify-otp')
+        assert.deepEqual(JSON.parse(init.body), { challengeId: challenge.challengeId, code: '000123' })
+        assert.equal(session.value, null)
+        return Response.json({ ...user(), roles: [role] })
+      }
+      assert.deepEqual(await login('admin', 'password'), challenge)
+      assert.equal(pendingLogin.active().challengeId, challenge.challengeId)
+      assert.equal(session.value, null)
+      assert.equal(calls.length, 1)
+      assert.equal(await verifyOtp(challenge.challengeId, '000123'), home)
+      assert.equal(pendingLogin.active(), null)
+      assert.equal(session.value.accessToken, 'old')
+      assert.equal(session.value.roles[0], role)
+      assert.equal(calls.length, 2)
+    }
+  })
+  await t.test('OTP errors never authenticate or refresh; cancelled verification cannot save tokens', async () => {
+    session.value = null
+    let calls = 0
+    globalThis.fetch = async () => { calls++; return unauthorized() }
+    const challengeId = 'A'.repeat(43)
+    await assert.rejects(verifyOtp(challengeId, '12345'), /six-digit/)
+    assert.equal(calls, 0)
+    await assert.rejects(verifyOtp(challengeId, '123456'), /Invalid or expired code/)
+    assert.equal(calls, 1)
+    assert.equal(session.value, null)
+    globalThis.fetch = async () => new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
+    await assert.rejects(verifyOtp(challengeId, '123456'), /60 seconds/)
+    assert.equal(session.value, null)
+    const controller = new AbortController()
+    globalThis.fetch = async () => { controller.abort(); return Response.json(user()) }
+    await assert.rejects(verifyOtp(challengeId, '123456', controller.signal), { name: 'AbortError' })
+    assert.equal(session.value, null)
+    globalThis.fetch = async () => Response.json({ ...user(), roles: ['UNKNOWN'] })
+    await assert.rejects(verifyOtp(challengeId, '123456'), /does not have access/)
+    assert.equal(session.value, null)
+    globalThis.fetch = async () => Response.json({ roles: ['HR_ADMIN'] })
+    await assert.rejects(verifyOtp(challengeId, '123456'), /Unable to complete/)
+    assert.equal(session.value, null)
+    globalThis.fetch = async () => Response.json({ challengeId, expiresInSeconds: 0 })
+    await assert.rejects(login('admin', 'password'), /Unable to start/)
+  })
   await t.test('application and audit logs send exact cursor, severity, entity and size filters', async () => {
     session.value = user()
     const calls = []
@@ -133,7 +260,7 @@ test('shared HTTP client', async (t) => {
   })
   await t.test('user creation matches employee-linked API contract and surfaces account conflicts', async () => {
     session.value = user()
-    const input = { employeeId: 7, username: 'alex.smith', password: '  strong password  ' }
+    const input = { employeeId: 7, email: 'alex@example.com', username: 'alex.smith', password: '  strong password  ' }
     const account = { id: 12, employeeId: 7, username: 'alex.smith', active: true }
     globalThis.fetch = async (url, init) => {
       assert.equal(url, 'http://localhost:8080/api/v1/users')

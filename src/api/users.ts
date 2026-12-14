@@ -8,6 +8,7 @@ export interface UserAccount {
 }
 export interface CreateUser {
   employeeId: number
+  email: string
   username: string
   password: string
 }
