@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createEncryptedApiMock } from './support/encryptedApiMock.mjs'
 import { after, test } from 'node:test'
 import { createServer } from 'vite'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -7,6 +8,7 @@ import { renderToString } from '@vue/server-renderer'
 
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
 const { http, HttpError } = await server.ssrLoadModule('/src/api/http.ts')
+const { createEncryptedTransport } = await server.ssrLoadModule('/src/api/encryptedTransport.ts')
 const { session, createSessionStore } = await server.ssrLoadModule('/src/auth/session.ts')
 const { login, verifyOtp, logout } = await server.ssrLoadModule('/src/auth/auth.ts')
 const { employeesApi } = await server.ssrLoadModule('/src/api/employees.ts')
@@ -17,11 +19,79 @@ const { useUserIdentity } = await server.ssrLoadModule('/src/composables/useUser
 const { requirePageAccess, requireOtpChallenge } = await server.ssrLoadModule('/src/auth/navigation.ts')
 const { pendingLogin, createPendingLoginStore } = await server.ssrLoadModule('/src/auth/pendingLogin.ts')
 const originalFetch = globalThis.fetch
+let apiMock
+globalThis.fetch = createEncryptedApiMock((url, init) => apiMock(url, init))
 const user = (accessToken = 'old') => ({ userId: 1, username: 'admin', roles: ['HR_ADMIN'], accessToken, refreshToken: 'refresh-token' })
 const unauthorized = () => new Response(null, { status: 401 })
 after(async () => { globalThis.fetch = originalFetch; session.value = null; await server.close() })
 
 test('shared HTTP client', async (t) => {
+  await t.test('wire data encrypts whole bodies, query parameters and resource IDs with fresh envelopes', async () => {
+    const wireCalls = []
+    const peer = createEncryptedApiMock(async (url, init) => Response.json({ url, body: init.body ? JSON.parse(init.body) : null }))
+    const transport = createEncryptedTransport(async (url, init) => { wireCalls.push({ url, init }); return peer(url, init) })
+    const url = 'http://localhost:8080/api/v1/employees/7?size=20&sort=name&sort=id'
+    const data = { fullName: 'Alex বাংলা', nested: { values: [1, true, null] } }
+    const response = await transport.send(url, { method: 'PUT', body: JSON.stringify(data) })
+    const decoded = await response.json()
+    assert.equal(decoded.url, url)
+    assert.deepEqual(decoded.body, data)
+    const wire = wireCalls.at(-1)
+    assert.notEqual(new URL(wire.url).pathname, new URL(url).pathname)
+    assert.deepEqual([...new URL(wire.url).searchParams.keys()], ['data'])
+    assert.equal(wire.url.includes('size='), false)
+    assert.equal(wire.url.includes('sort='), false)
+    assert.equal(wire.init.body.includes('Alex'), false)
+    assert.deepEqual(Object.keys(JSON.parse(wire.init.body)), ['data'])
+    assert.equal(new Headers(wire.init.headers).has('X-Transport'), true)
+    await transport.send(url, { method: 'PUT', body: JSON.stringify(data) })
+    assert.notEqual(wireCalls.at(-1).init.body, wire.init.body)
+    assert.notEqual(wireCalls.at(-1).url, wire.url)
+    assert.equal(wireCalls.filter(call => call.url.endsWith('/transport/key')).length, 1)
+  })
+  await t.test('plaintext, tampered and substituted responses are rejected', async () => {
+    const peer = createEncryptedApiMock(async () => Response.json({ private: 'value' }))
+    let mode = 'valid'
+    let oldResponse
+    const transport = createEncryptedTransport(async (url, init) => {
+      if (url.endsWith('/transport/key')) return peer(url, init)
+      const response = await peer(url, init)
+      if (mode === 'plaintext') return Response.json({ private: 'value' })
+      if (mode === 'substitute') return oldResponse.clone()
+      if (mode === 'tamper') {
+        const envelope = await response.json()
+        const parts = envelope.data.split('.')
+        parts[3] = (parts[3][0] === 'A' ? 'B' : 'A') + parts[3].slice(1)
+        return Response.json({ data: parts.join('.') })
+      }
+      oldResponse = response.clone()
+      return response
+    })
+    const url = 'http://localhost:8080/api/v1/menus'
+    assert.deepEqual(await (await transport.send(url)).json(), { private: 'value' })
+    mode = 'plaintext'
+    await assert.rejects(transport.send(url), /did not return an encrypted response/)
+    mode = 'tamper'
+    await assert.rejects(transport.send(url))
+    mode = 'substitute'
+    await assert.rejects(transport.send(url))
+  })
+  await t.test('stale server keys retry once before processing, with fresh encryption', async () => {
+    let bootstrap = 0
+    let processed = 0
+    const wire = []
+    const peer = createEncryptedApiMock(async () => { processed++; return Response.json({ ok: true }) })
+    const transport = createEncryptedTransport(async (url, init) => {
+      if (url.endsWith('/transport/key')) { bootstrap++; return peer(url, init) }
+      wire.push(init)
+      if (wire.length === 1) return Response.json({ code: 'TRANSPORT_INVALID' }, { status: 400, headers: { 'X-Transport-Error': 'key-expired' } })
+      return peer(url, init)
+    })
+    assert.deepEqual(await (await transport.send('http://localhost:8080/api/v1/employees', { method: 'POST', body: '{"fullName":"Alex"}' })).json(), { ok: true })
+    assert.equal(bootstrap, 2)
+    assert.equal(processed, 1)
+    assert.notEqual(wire[0].body, wire[1].body)
+  })
   await t.test('OTP challenge survives reload with original expiry and is never an authenticated session', async () => {
     const values = new Map()
     const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) }
@@ -97,7 +167,7 @@ test('shared HTTP client', async (t) => {
     for (const [role, home] of [['HR_ADMIN', '/hr-admin'], ['EMPLOYEE', '/employee']]) {
       session.value = null
       const calls = []
-      globalThis.fetch = async (url, init) => {
+      apiMock = async (url, init) => {
         calls.push(url)
         assert.equal(init.headers.has('Authorization'), false)
         if (url.endsWith('/auth/login')) {
@@ -123,33 +193,33 @@ test('shared HTTP client', async (t) => {
   await t.test('OTP errors never authenticate or refresh; cancelled verification cannot save tokens', async () => {
     session.value = null
     let calls = 0
-    globalThis.fetch = async () => { calls++; return unauthorized() }
+    apiMock = async () => { calls++; return unauthorized() }
     const challengeId = 'A'.repeat(43)
     await assert.rejects(verifyOtp(challengeId, '12345'), /six-digit/)
     assert.equal(calls, 0)
     await assert.rejects(verifyOtp(challengeId, '123456'), /Invalid or expired code/)
     assert.equal(calls, 1)
     assert.equal(session.value, null)
-    globalThis.fetch = async () => new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
+    apiMock = async () => new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
     await assert.rejects(verifyOtp(challengeId, '123456'), /60 seconds/)
     assert.equal(session.value, null)
     const controller = new AbortController()
-    globalThis.fetch = async () => { controller.abort(); return Response.json(user()) }
+    apiMock = async () => { controller.abort(); return Response.json(user()) }
     await assert.rejects(verifyOtp(challengeId, '123456', controller.signal), { name: 'AbortError' })
     assert.equal(session.value, null)
-    globalThis.fetch = async () => Response.json({ ...user(), roles: ['UNKNOWN'] })
+    apiMock = async () => Response.json({ ...user(), roles: ['UNKNOWN'] })
     await assert.rejects(verifyOtp(challengeId, '123456'), /does not have access/)
     assert.equal(session.value, null)
-    globalThis.fetch = async () => Response.json({ roles: ['HR_ADMIN'] })
+    apiMock = async () => Response.json({ roles: ['HR_ADMIN'] })
     await assert.rejects(verifyOtp(challengeId, '123456'), /Unable to complete/)
     assert.equal(session.value, null)
-    globalThis.fetch = async () => Response.json({ challengeId, expiresInSeconds: 0 })
+    apiMock = async () => Response.json({ challengeId, expiresInSeconds: 0 })
     await assert.rejects(login('admin', 'password'), /Unable to start/)
   })
   await t.test('application and audit logs send exact cursor, severity, entity and size filters', async () => {
     session.value = user()
     const calls = []
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       assert.equal(init.method, 'GET')
       assert.equal(init.headers.get('Authorization'), 'Bearer old')
       calls.push(new URL(url))
@@ -236,7 +306,7 @@ test('shared HTTP client', async (t) => {
     session.value = user()
     const original = session.value
     let calls = 0
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       calls++
       assert.equal(url, 'http://localhost:8080/api/v1/auth/logout')
       assert.equal(init.method, 'POST')
@@ -251,10 +321,10 @@ test('shared HTTP client', async (t) => {
     await logout()
     assert.equal(calls, 1)
     session.value = user()
-    globalThis.fetch = async () => new Response(null, { status: 503 })
+    apiMock = async () => new Response(null, { status: 503 })
     await assert.rejects(logout(), { status: 503 })
     assert.notEqual(session.value, null)
-    globalThis.fetch = async () => { session.value = { ...user(), userId: 2 }; return new Response(null, { status: 204 }) }
+    apiMock = async () => { session.value = { ...user(), userId: 2 }; return new Response(null, { status: 204 }) }
     await logout()
     assert.equal(session.value.userId, 2)
   })
@@ -262,7 +332,7 @@ test('shared HTTP client', async (t) => {
     session.value = user()
     const input = { employeeId: 7, email: 'alex@example.com', username: 'alex.smith', password: '  strong password  ' }
     const account = { id: 12, employeeId: 7, username: 'alex.smith', active: true }
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       assert.equal(url, 'http://localhost:8080/api/v1/users')
       assert.equal(init.method, 'POST')
       assert.equal(init.headers.get('Authorization'), 'Bearer old')
@@ -271,10 +341,10 @@ test('shared HTTP client', async (t) => {
     }
     assert.deepEqual(await usersApi.create(input), account)
     for (const detail of ['Username already exists.', 'Employee already has a user account.', 'Employee is inactive.']) {
-      globalThis.fetch = async () => Response.json({ detail }, { status: 409 })
+      apiMock = async () => Response.json({ detail }, { status: 409 })
       await assert.rejects(usersApi.create(input), { status: 409, message: detail })
     }
-    globalThis.fetch = async () => Response.json({ detail: 'Employee not found.' }, { status: 404 })
+    apiMock = async () => Response.json({ detail: 'Employee not found.' }, { status: 404 })
     await assert.rejects(usersApi.create(input), { status: 404, message: 'Employee not found.' })
     assert.equal(validateUserPassword('a'.repeat(72)), '')
     assert.match(validateUserPassword('a'.repeat(73)), /72 bytes/)
@@ -288,7 +358,7 @@ test('shared HTTP client', async (t) => {
     session.value = user()
     const account = { id: 12, employeeId: 7, username: 'alex.smith', active: true }
     const calls = []
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       calls.push({ url, method: init.method, body: init.body })
       assert.equal(init.headers.get('Authorization'), 'Bearer old')
       if (init.method === 'DELETE') return new Response(null, { status: 204 })
@@ -307,7 +377,7 @@ test('shared HTTP client', async (t) => {
     ])
     assert.deepEqual(JSON.parse(calls[2].body), { isActive: false })
     assert.deepEqual(JSON.parse(calls[3].body), { isActive: true, password: ' new-password ' })
-    globalThis.fetch = async () => new Response(null, { status: 403 })
+    apiMock = async () => new Response(null, { status: 403 })
     await assert.rejects(usersApi.update(12, { isActive: true }), { status: 403 })
   })
   await t.test('employee session survives reload and direct /users navigation is denied', async () => {
@@ -379,7 +449,7 @@ test('shared HTTP client', async (t) => {
     session.value = user()
     const calls = []
     const employee = { id: 7, employeeCode: 'EMP-007', fullName: 'Example Employee', active: true }
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       calls.push({ url, init })
       assert.equal(init.headers.get('Authorization'), 'Bearer old')
       if (init.method === 'DELETE') return new Response(null, { status: 204 })
@@ -398,9 +468,9 @@ test('shared HTTP client', async (t) => {
     ])
     assert.deepEqual(JSON.parse(calls[2].init.body), { employeeCode: 'EMP-007', fullName: 'Example Employee' })
     assert.deepEqual(JSON.parse(calls[3].init.body), { employeeCode: 'EMP-007', fullName: 'Example Employee', isActive: false })
-    globalThis.fetch = async () => new Response(null, { status: 409 })
+    apiMock = async () => new Response(null, { status: 409 })
     await assert.rejects(employeesApi.create({ employeeCode: 'EMP-007', fullName: 'Example Employee' }), { status: 409 })
-    globalThis.fetch = async () => new Response(null, { status: 404 })
+    apiMock = async () => new Response(null, { status: 404 })
     await assert.rejects(employeesApi.get(7), { status: 404 })
   })
   await t.test('concurrent and late 401s share refresh; POST retry preserves body and headers', async () => {
@@ -408,7 +478,7 @@ test('shared HTTP client', async (t) => {
     const calls = []
     let releaseLate
     const late = new Promise(resolve => { releaseLate = resolve })
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       calls.push({ url, init })
       if (url.endsWith('/auth/refresh')) {
         assert.equal(init.headers.has('Authorization'), false)
@@ -436,7 +506,7 @@ test('shared HTTP client', async (t) => {
   await t.test('refresh failure clears session without a retry loop', async () => {
     session.value = user()
     let count = 0
-    globalThis.fetch = async () => { count++; return unauthorized() }
+    apiMock = async () => { count++; return unauthorized() }
     await assert.rejects(http.get('/menus'), e => e instanceof HttpError && e.status === 401)
     assert.equal(count, 2)
     assert.equal(session.value, null)
@@ -444,7 +514,7 @@ test('shared HTTP client', async (t) => {
   await t.test('a retried 401 clears session and stops after one refresh', async () => {
     session.value = user()
     let count = 0
-    globalThis.fetch = async url => { count++; return url.endsWith('/refresh') ? Response.json(user('new')) : unauthorized() }
+    apiMock = async url => { count++; return url.endsWith('/refresh') ? Response.json(user('new')) : unauthorized() }
     await assert.rejects(http.get('/menus'), { status: 401 })
     assert.equal(count, 3)
     assert.equal(session.value, null)
@@ -452,7 +522,7 @@ test('shared HTTP client', async (t) => {
   await t.test('public login never refreshes or attaches authorization', async () => {
     session.value = user()
     let count = 0
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       count++
       assert.equal(url, 'http://localhost:8080/api/v1/auth/login')
       assert.equal(init.headers.has('Authorization'), false)
@@ -465,12 +535,12 @@ test('shared HTTP client', async (t) => {
   await t.test('403 and 429 do not refresh; empty DELETE responses work', async () => {
     session.value = user()
     let count = 0
-    globalThis.fetch = async () => { count++; return new Response(null, { status: 403 }) }
+    apiMock = async () => { count++; return new Response(null, { status: 403 }) }
     await assert.rejects(http.get('/menus'), { status: 403 })
     assert.equal(count, 1)
-    globalThis.fetch = async () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+    apiMock = async () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
     await assert.rejects(http.get('/menus'), /30 seconds/)
-    globalThis.fetch = async () => new Response(null, { status: 204 })
+    apiMock = async () => new Response(null, { status: 204 })
     assert.equal(await http.delete('/employees/1'), undefined)
   })
   await t.test('a refresh completing after sign out cannot restore a session', async () => {
@@ -478,7 +548,7 @@ test('shared HTTP client', async (t) => {
     let release
     let started
     const refreshStarted = new Promise(resolve => { started = resolve })
-    globalThis.fetch = async url => {
+    apiMock = async url => {
       if (!url.endsWith('/refresh')) return unauthorized()
       started()
       return new Promise(resolve => { release = () => resolve(Response.json(user('new'))) })
@@ -496,7 +566,7 @@ test('shared HTTP client', async (t) => {
     let release
     let started
     const refreshStarted = new Promise(resolve => { started = resolve })
-    globalThis.fetch = async (url, init) => {
+    apiMock = async (url, init) => {
       if (url.endsWith('/refresh')) {
         started()
         return new Promise(resolve => { release = () => resolve(Response.json(user('new'))) })

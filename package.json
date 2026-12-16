@@ -15,6 +15,7 @@
     "lint:eslint": "eslint . --fix --cache"
   },
   "dependencies": {
+    "jose": "^6.3.1",
     "vue": "^3.5.42",
     "vue-router": "^5.3.1"
   },
